@@ -1,0 +1,318 @@
+# =============================================================================
+#  SG54c family (k = 54) -- SageMath
+#  Partie 1 : couplage optimal ate (boucle de Miller) + tests de bilinearite
+#  Partie 2 : exponentiation finale (partie difficile, coefficients m_i, Horner)
+#
+#  Usage :  sage SG54c_pairing_and_final_exp.sage
+# =============================================================================
+#
+#  lambda = 3x - p^10 - p^19 = 0 (mod r)
+#
+#  a(Q,P) = ( f_{x,Q}(P)^3 * h_{[x]Q,[x]Q}(P) * h_{[x]Q,[2x]Q}(P)
+#             * h_{-[p^19]Q,-[p^10]Q}(P) )^((p^54-1)/r)
+#
+#  - E  : y^2 = X^3 + b          over F_p      (G1 = E(F_p)[r])
+#  - E' : y^2 = X^3 + b/xi       over F_{p^9}  (G2 = E'(F_{p^9})[r], sextic twist)
+#  - K = F_{p^9}(w), w^6 = xi (= F_{p^54}),  untwist psi(x,y) = (x w^2, y w^3)
+#  - Miller loop on the signed expansion x = sum x_i 2^i, x_i in {-1,0,1}.
+#  - Vertical lines and the factors 1/v_Q(P) (from the digits -1 and from
+#    the terms of lambda) lie in F_{p^27}: they are killed by the final
+#    exponentiation, so they are omitted.
+# =============================================================================
+
+import time
+
+# SG54c seeds with their signed expansions: list of (sign, exponent)
+SEEDS = {
+    ('192', 'old'): (1306121,   [(+1,20), (+1,18), (-1,12), (-1,9), (+1,3), (+1,0)]),
+    ('192', 'new'): (1572860,   [(+1,20), (+1,19), (-1,2)]),
+    ('256', 'old'): (176161409, [(+1,27), (+1,25), (+1,23), (+1,9), (+1,7), (+1,0)]),
+    ('256', 'new'): (260046854, [(+1,28), (-1,23), (+1,3), (-1,1)]),
+}
+
+
+# #############################################################################
+#  PARTIE 1 : OPTIMAL ATE PAIRING
+# #############################################################################
+
+def signed_digits(x, expansion):
+    """Digit list d with d[i] in {-1,0,1} and x = sum d[i]*2^i."""
+    assert sum(s * 2^e for s, e in expansion) == x, "wrong signed expansion"
+    ell = max(e for _, e in expansion)
+    d = [0]*(ell + 1)
+    for s, e in expansion:
+        d[e] = s
+    assert d[ell] == 1
+    return d
+
+def params(x0):
+    x0 = ZZ(x0)
+    r = 3^9*x0^18 + 3^5*x0^9 + 1            # n(x)
+    h = 3*x0^2 + 1                          # cofactor
+    p = h*r - 2*3^5*x0^10 - 3*x0            # p(x)
+    t = 1 - 2*3^5*x0^10 - 3*x0              # trace
+    return x0, r, h, t, p
+
+# ---------------- fast check of the seeds (no pairing) ----------------
+def check_seeds():
+    for (lvl, ens), (x_, expansion) in SEEDS.items():
+        x0, r, h, t, p = params(x_)
+        d = signed_digits(x0, expansion)
+        ell, wt = len(d) - 1, sum(1 for c in d if c != 0)
+        ok = (p + 1 - t == h*r) and ((p^18 - p^9 + 1) % r == 0) \
+             and ((3*x0 - p^10 - p^19) % r == 0)
+        print("%s %s x=%d | (l,w)=(%d,%d) | r:%d bits p:%d bits p^54:%d bits | p prime:%s r prime:%s | relations:%s"
+              % (lvl, ens, x_, ell, wt, r.nbits(), p.nbits(), 54*p.nbits(),
+                 is_pseudoprime(p), is_pseudoprime(r), ok))
+
+# ---------------- bilinearity test of one seed ----------------
+def run(x_seed, expansion):
+    t0 = time.time()
+    set_random_seed(2026)
+    x0, r, h, t, p = params(x_seed)
+    digits = signed_digits(x0, expansion)
+
+    assert r.is_prime() and p.is_prime()
+    assert (p^18 - p^9 + 1) % r == 0
+    assert p + 1 - t == h*r
+    assert (3*x0 - p^10 - p^19) % r == 0, "lambda relation fails"
+    print("\n=== SG54c, x = %d | r: %d bits | p: %d bits | p^54: %d bits ==="
+          % (x0, r.nbits(), p.nbits(), 54*p.nbits()))
+
+    # ---------- curve E / F_p ----------
+    Fp = GF(p)
+    b = 0
+    while True:
+        b += 1
+        E = EllipticCurve(Fp, [0, b])
+        if (h*r)*E.random_point() == E(0) and (h*r)*E.random_point() == E(0):
+            break
+    print("E : y^2 = x^3 +", b)
+
+    def random_G1():
+        P = E(0)
+        while P == E(0):
+            P = h*E.random_point()
+        return P
+
+    # ---------- sextic twist ----------
+    F9 = GF(p^9, 'u')
+    X = PolynomialRing(F9, 'X').gen()
+
+    # pi = (t + y sqrt(-3))/2 ; pi^9 = (T9 + Y9 sqrt(-3))/2
+    y2 = (4*p - t^2) // 3
+    y = y2.isqrt()
+    assert y*y == y2
+    def cmul(a, c):
+        return [(a[0]*c[0] - 3*a[1]*c[1]) // 2, (a[0]*c[1] + a[1]*c[0]) // 2]
+    pw = [t, y]
+    for _ in range(8):
+        pw = cmul(pw, [t, y])
+    T9, Y9 = pw
+    cands = {T9, -T9, (T9 + 3*Y9)//2, -((T9 + 3*Y9)//2),
+             (T9 - 3*Y9)//2, -((T9 - 3*Y9)//2)}
+
+    found = False
+    while not found:
+        xi = F9.random_element()
+        while xi == 0 or xi^((p^9 - 1)//2) == 1 or xi^((p^9 - 1)//3) == 1:
+            xi = F9.random_element()
+        Et = EllipticCurve(F9, [0, F9(b)/xi])
+        Rt = Et.random_point()
+        for N in cands:
+            Nt = p^9 + 1 - N
+            if Nt % r == 0 and Nt*Rt == Et(0):
+                found = True
+                break
+
+    K = F9.extension(X^6 - xi, 'w')          # F_{p^54}
+    w = K.gen()
+    cof = Nt // r
+
+    def random_G2():
+        Q = Et(0)
+        while Q == Et(0):
+            Q = cof*Et.random_point()
+        return Q
+
+    Q = random_G2()
+    assert r*Q == Et(0)
+    print("Twist found, G2 built.")
+
+    # ---------- line h_{A,B}(P) ----------
+    # After untwist: l = yP - lam*w*xP + (lam*x1 - y1)*w^3  (sparse)
+    def line_eval(A, B, xP, yP):
+        x1, y1 = A[0], A[1]
+        if A == B:
+            lam = 3*x1^2 / (2*y1)
+        else:
+            lam = (B[1] - y1) / (B[0] - x1)
+        return K(yP) - K(lam)*w*K(xP) + K(lam*x1 - y1)*w^3
+
+    # ---------- Miller loop on the signed expansion ----------
+    def miller_loop(Q, P):
+        xP, yP = P[0], P[1]
+        T = Q
+        f = K(1)
+        for i in range(len(digits) - 2, -1, -1):
+            f = f^2 * line_eval(T, T, xP, yP)
+            T = 2*T
+            if digits[i] == 1:
+                f = f * line_eval(T, Q, xP, yP)
+                T = T + Q
+            elif digits[i] == -1:
+                f = f * line_eval(T, -Q, xP, yP)
+                T = T - Q
+        # now f = f_{x,Q}(P) and T = [x]Q
+        assert T == x0*Q
+        h1 = line_eval(T, T, xP, yP)
+        T2 = 2*T                             # [2x]Q
+        h2 = line_eval(T, T2, xP, yP)
+
+        # G2 = ker(pi - [p]) so pi_i(Q) = [p^i mod r]Q
+        Q10 = ZZ(p^10 % r)*Q
+        Q19 = ZZ(p^19 % r)*Q
+        assert 3*T - Q10 - Q19 == Et(0)      # [3x]Q = [p^10 + p^19]Q
+        h3 = line_eval(-Q19, -Q10, xP, yP)
+        return f^3 * h1 * h2 * h3
+
+    def optimal_ate(Q, P):
+        return miller_loop(Q, P)^((p^54 - 1)//r)    # final exponentiation
+
+    # ---------- bilinearity tests ----------
+    P = random_G1()
+    assert r*P == E(0)
+    e = optimal_ate(Q, P)
+    a_, b_ = 7, 11
+    res = {}
+    res['e != 1']             = (e != 1)
+    res['e^r == 1']           = (e^r == 1)
+    res['e(aQ,P) == e^a']     = (optimal_ate(a_*Q, P) == e^a_)
+    res['e(Q,bP) == e^b']     = (optimal_ate(Q, b_*P) == e^b_)
+    res['e(aQ,bP) == e^(ab)'] = (optimal_ate(a_*Q, b_*P) == e^(a_*b_))
+    Q2, P2 = random_G2(), random_G1()
+    res['linear in Q']        = (optimal_ate(Q + Q2, P) == e * optimal_ate(Q2, P))
+    res['linear in P']        = (optimal_ate(Q, P + P2) == e * optimal_ate(Q, P2))
+    for k, v in res.items():
+        print("  %-20s : %s" % (k, v))
+    print("  time: %.0f s" % (time.time() - t0))
+    return all(res.values())
+
+
+# #############################################################################
+#  PARTIE 2 : FINAL EXPONENTIATION (hard part with the coefficients m_i)
+# #############################################################################
+
+R.<xx> = QQ[]
+
+def Phi54(t): return t^18 - t^9 + 1
+
+# ---------------------------- parameters (SG54c) ----------------------------
+n_x = 3^9*xx^18 + 3^5*xx^9 + 1               # r(x)
+h_x = 3*xx^2 + 1
+p_x = h_x*n_x - 2*3^5*xx^10 - 3*xx           # p(x) = h n + (t - 1)
+c_x = -3*xx^2
+
+# ---------------------- coefficients m_i :  Phi54(p)/r = sum m_i p^i --------
+m = {
+    17: 3*xx^2 + 1,
+    16: -2*3^6*xx^12 - 2*3^5*xx^10 - 3^2*xx^3 + 4*3*xx^2 - 3*xx,
+    15: -3^2*xx^4 - 3*xx^2,
+    14: 2*3^7*xx^14 + 2*3^6*xx^12 + 3^3*xx^5 - 4*3^2*xx^4 + 3^2*xx^3,
+    13: 3^3*xx^6 + 3^2*xx^4,
+    12: -2*3^8*xx^16 - 2*3^7*xx^14 - 3^4*xx^7 + 4*3^3*xx^6 - 3^3*xx^5,
+    11: -3^4*xx^8 - 3^3*xx^6,
+    10: 2*3^9*xx^18 + 2*3^8*xx^16 + 3^5*xx^9 - 4*3^4*xx^8 + 3^4*xx^7,
+    9:  3^5*xx^10 + 3^4*xx^8 - 2,
+    8:  3^6*xx^11 + 3^5*xx^9 + 3*xx^2 - 2*3*xx + 1,
+    7:  3^6*xx^12 + 3^5*xx^10 + 3^2*xx^3 - 2*3*xx^2 + 3*xx,
+    6:  -3^7*xx^13 - 3^6*xx^11 - 3^2*xx^4 + 2*3^2*xx^3 - 3*xx^2,
+    5:  -3^7*xx^14 - 3^6*xx^12 - 3^3*xx^5 + 2*3^2*xx^4 - 3^2*xx^3,
+    4:  3^8*xx^15 + 3^7*xx^13 + 3^3*xx^6 - 2*3^3*xx^5 + 3^2*xx^4,
+    3:  3^8*xx^16 + 3^7*xx^14 + 3^4*xx^7 - 2*3^3*xx^6 + 3^3*xx^5,
+    2:  -3^9*xx^17 - 3^8*xx^15 - 3^4*xx^8 + 2*3^4*xx^7 - 3^3*xx^6,
+    1:  -3^9*xx^18 - 3^8*xx^16 - 3^5*xx^9 + 2*3^4*xx^8 - 3^4*xx^7,
+    0:  3^10*xx^19 + 3^9*xx^17 + 3^5*xx^10 - 2*3^5*xx^9 + 3^4*xx^8 + 1,
+}
+
+# ------------------------------ algorithm -----------------------------------
+def final_exp_horner(f, x0, p):
+    c = -3*x0^2
+    pi = lambda i, a: a^(p^i)          # Frobenius map pi_i
+
+    # easy part: g = f^((p^27 - 1)(p^9 + 1))
+    v = f^(p^27) / f
+    g = v^(p^9) * v
+
+    # chain A_j = g^(3^ceil(j/2) * x^j)
+    A = [g]
+    for j in range(1, 13):
+        t = A[j-1]^x0
+        A.append(t^2 * t if j % 2 == 1 else t)
+
+    V17 = A[2] * A[0]
+    V16 = A[12]^-2 * A[10]^-2 * A[3]^-1 * A[2]^4 * A[1]^-1
+    V8  = A[11] * A[9] * A[2] * A[1]^-2 * A[0]
+    V7  = A[12] * A[10] * A[3] * A[2]^-2 * A[1]
+    V9  = A[10] * A[8] * A[0]^-2
+
+    a = [pi(17-2*k, V17) * pi(16-2*k, V16) * pi(8-2*k, V8) * pi(7-2*k, V7)
+         for k in range(4)]
+    a.append(V8)
+
+    # Horner scheme with respect to the exponent c
+    Z = a[4]
+    for k in (3, 2, 1, 0):
+        Z = a[k] * Z^c
+    return Z * pi(9, V9) * g
+
+# ------------------------------ test ----------------------------------------
+def check_final_exp(label, x0):
+    x0 = ZZ(x0)
+    p0 = ZZ(p_x(x0))
+    r0 = ZZ(n_x(x0))
+    m0 = {i: ZZ(m[i](x0)) for i in range(18)}
+    hard0 = sum(m0[i]*p0^i for i in range(18))          # sum m_i(x) p^i
+
+    K0.<t0> = GF(p0^54)
+    f = K0.random_element()
+    while f == 0:
+        f = K0.random_element()
+    Qf = final_exp_horner(f, x0, p0)
+    easy0 = (p0^27 - 1)*(p0^9 + 1)
+    print(label, "x =", x0)
+    print("  p prime:", p0.is_prime(), "| r prime:", r0.is_prime())
+    print("  sum m_i p^i == Phi54(p)/r        :", hard0 == (p0^18 - p0^9 + 1)//r0)
+    print("  Q == f^(easy * sum m_i p^i)      :", Qf == f^(easy0*hard0))
+    print("  f^((p^54-1)/r) - Q == 0          :", f^((p0^54 - 1)//r0) - Qf == 0)
+
+
+# #############################################################################
+#  MAIN
+# #############################################################################
+
+# ---- checks polynomiaux sur les m_i ----
+hard_x = Phi54(p_x) // n_x
+print("n(x) | Phi54(p(x))                      :", hard_x * n_x == Phi54(p_x))
+print("sum m_i p^i == Phi54(p)/r               :", sum(m[i]*p_x^i for i in range(18)) == hard_x)
+print("m_(i-2) = c m_i (i = 3..8, 12..17)      :",
+      all(m[i-2] == c_x*m[i] for i in list(range(3, 9)) + list(range(12, 18))))
+print("m_0 = c m_2 + 1                         :", m[0] == c_x*m[2] + 1)
+print()
+
+# ---- verification rapide des graines ----
+check_seeds()
+
+# ---- Partie 1 : couplage optimal ate + bilinearite ----
+TO_RUN = [('192', 'new'), ('192', 'old'),
+          ('256', 'old'), ('256', 'new')]
+summary = {}
+for key in TO_RUN:
+    x_seed, expansion = SEEDS[key]
+    summary[key] = run(x_seed, expansion)
+print("\nSummary (pairing):", summary)
+
+# ---- Partie 2 : exponentiation finale ----
+print()
+for key in TO_RUN:
+    check_final_exp("%s-bit %s" % key, SEEDS[key][0])

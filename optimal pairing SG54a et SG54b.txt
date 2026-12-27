@@ -1,0 +1,344 @@
+# -*- coding: utf-8 -*-
+# =============================================================================
+#  Optimal Ate pairing on SG54a and SG54b (k = 54) -- SageMath
+#  Final exponentiation: general algorithm + m_i tables of the appendix.
+#  Check:  Q - F^((p^54-1)/r) == 0   (no operation counts)
+#
+#  lambda relations (mod r):
+#    SG54a : 3x + p + p^10 = 0
+#    SG54b : 3x - p + p^19 = 0
+#
+#  a(Q,P) = ( f_{x,Q}(P)^3 * h_{[x]Q,[x]Q}(P) * h_{[x]Q,[2x]Q}(P) * h_{A,B}(P) )^((p^54-1)/r)
+#    SG54a : A = [p^10]Q,  B = [p]Q
+#    SG54b : A = [p^19]Q,  B = -[p]Q
+#
+#  Final exponentiation (general algorithm):
+#    v = pi_27(f) * f^{-1},  g = pi_9(v) * v         (g in G_Phi)
+#    A_0 = g,  A_j = A_{j-1}^x  (and cubed when j is odd)  =>  A_j = g^{3^ceil(j/2) x^j}
+#    V_i = prod_j A_j^{d_{i,j}}      (conjugate for d < 0; conjugate = inverse in G_Phi)
+#    Q = pi_17(V_17) * prod_{i=16}^{0} pi_i(V_i)
+#
+#  - E  : y^2 = X^3 + b          over F_p      (G1 = E(F_p)[r])
+#  - E' : y^2 = X^3 + b/xi       over F_{p^9}  (G2 = E'(F_{p^9})[r], sextic twist)
+#  - K = F_{p^9}(w), w^6 = xi (= F_{p^54}),  untwist psi(x,y) = (x w^2, y w^3)
+#  - The vertical line at [3x]Q and the factors 1/v_Q(P)^(p^e) lie in F_{p^27}:
+#    they are killed by the final exponentiation, so they are omitted.
+# =============================================================================
+
+import time
+
+# ---------------- families ----------------
+FAM = {
+    'a': dict(h  = lambda x: 3*x^2 + 3*x + 1,
+              t1 = lambda x: 3^5*x^10,                   
+              rel = lambda x, p: 3*x + p + p^10),
+    'b': dict(h  = lambda x: 3*x^2 - 3*x + 1,
+              t1 = lambda x: 3^5*x^10 + 3*x,
+              rel = lambda x, p: 3*x - p + p^19),
+}
+
+# seeds with signed expansions: list of (sign, exponent)
+SEEDS = {
+    ('192', 'old', 'a'): (1507590,   [(+1,21), (-1,19), (-1,16), (+1,8), (+1,3), (-1,1)]),
+    ('192', 'new', 'a'): (2105152,   [(+1,21), (+1,13), (-1,8), (+1,6)]),
+    ('192', 'old', 'b'): (1310785,   [(+1,20), (+1,18), (+1,6), (+1,0)]),   # same seed as "new"
+    ('256', 'old', 'a'): (205537346, [(+1,27), (+1,26), (+1,22), (+1,14), (+1,6), (+1,1)]),
+    ('256', 'new', 'a'): (264241220, [(+1,28), (-1,22), (+1,6), (+1,2)]),
+    ('256', 'old', 'b'): (197124094, [(+1,27), (+1,26), (-1,22), (-1,13), (-1,1)]),
+    ('256', 'new', 'b'): (268632192, [(+1,28), (+1,18), (-1,16), (+1,7)]),
+}
+
+# ---------------- m_i tables of the appendix ----------------
+# m_i(x) = sum_j d_{i,j} * 3^{ceil(j/2)} * x^j        MI[fam][i] = {j: d_{i,j}}
+MI = {
+ 'a': {
+  17: {2:1, 1:1, 0:1},
+  16: {12:1, 11:1, 10:1, 2:1},
+  15: {13:-1, 12:-3, 11:-1, 4:-1, 3:-2, 2:-1},
+  14: {14:2, 13:2, 12:2, 5:1, 4:5, 3:1},
+  13: {15:-1, 14:-3, 13:-1, 6:-2, 5:-3, 4:-2},
+  12: {16:1, 15:1, 14:1, 7:1, 6:4, 5:1},
+  11: {8:-1, 7:-1, 6:-1},
+  10: {18:-1, 17:-1, 16:-1, 8:-1},
+  9:  {19:1, 18:3, 17:1, 10:1, 9:2, 8:1, 0:-2},
+  8:  {11:1, 10:3, 9:1, 2:1, 1:2, 0:1},
+  7:  {12:-2, 11:-2, 10:-2, 3:-1, 2:-5, 1:-1},
+  6:  {13:1, 12:3, 11:1, 4:2, 3:3, 2:2},
+  5:  {14:-1, 13:-1, 12:-1, 5:-1, 4:-4, 3:-1},
+  4:  {6:1, 5:1, 4:1},
+  3:  {16:1, 15:1, 14:1, 6:1},
+  2:  {17:-1, 16:-3, 15:-1, 8:-1, 7:-2, 6:-1},
+  1:  {18:2, 17:2, 16:2, 9:1, 8:5, 7:1},
+  0:  {19:-1, 18:-3, 17:-1, 10:-2, 9:-3, 8:-2, 0:1},
+ },
+ 'b': {
+  17: {2:1, 1:-1, 0:1},
+  16: {12:1, 11:-1, 10:1, 3:1, 2:-2, 1:1},
+  15: {13:1, 12:-3, 11:1, 4:2, 3:-1, 2:2},
+  14: {14:2, 13:-2, 12:2, 5:1, 4:-1, 3:1},
+  13: {15:1, 14:-3, 13:1, 6:1, 4:1},
+  12: {16:1, 15:-1, 14:1, 6:1},
+  11: {8:-1, 7:1, 6:-1},
+  10: {18:-1, 17:1, 16:-1, 9:-1, 8:2, 7:-1},
+  9:  {19:-1, 18:3, 17:-1, 10:-2, 9:1, 8:-2, 0:-2},
+  8:  {11:1, 10:-3, 9:1, 2:1, 0:1},
+  7:  {12:1, 11:-1, 10:1, 2:1},
+  6:  {4:-1, 3:1, 2:-1},
+  5:  {14:-1, 13:1, 12:-1, 5:-1, 4:2, 3:-1},
+  4:  {15:-1, 14:3, 13:-1, 6:-2, 5:1, 4:-2},
+  3:  {16:-2, 15:2, 14:-2, 7:-1, 6:1, 5:-1},
+  2:  {17:-1, 16:3, 15:-1, 8:-1, 6:-1},
+  1:  {18:-1, 17:1, 16:-1, 8:-1},
+  0:  {10:1, 9:-1, 8:1, 0:1},
+ },
+}
+
+def mi_exponent(fam, i, x0):
+    """m_i(x0) as an integer."""
+    return sum(d * 3^((j+1)//2) * x0^j for j, d in MI[fam][i].items())
+
+def signed_digits(x, expansion):
+    """Digit list d with d[i] in {-1,0,1} and x = sum d[i]*2^i."""
+    assert sum(s * 2^e for s, e in expansion) == x, "wrong signed expansion"
+    ell = max(e for _, e in expansion)
+    d = [0]*(ell + 1)
+    for s, e in expansion:
+        d[e] = s
+    assert d[ell] == 1
+    return d
+
+def n_poly(x):
+    return 3^9*x^18 + 3^5*x^9 + 1
+
+def params(fam, x0):
+    x0 = ZZ(x0)
+    r = n_poly(x0)
+    h = FAM[fam]['h'](x0)
+    t1 = FAM[fam]['t1'](x0)
+    return x0, r, h, 1 + t1, h*r + t1          
+
+# ---------------- checks without any pairing (fast) ----------------
+def check_mi_symbolic():
+    """n(X) * sum_i m_i(X) p(X)^i == Phi_54(p(X)) in Z[X]."""
+    R = PolynomialRing(ZZ, 'X'); X = R.gen()
+    Phi54 = cyclotomic_polynomial(54)
+    for fam in 'ab':
+        n = n_poly(X)
+        pX = FAM[fam]['h'](X)*n + FAM[fam]['t1'](X)
+        S = sum(sum(d*3^((j+1)//2)*X^j for j, d in MI[fam][i].items()) * pX^i
+                for i in range(18))
+        print("SG54%s : n(x) * sum m_i(x) p(x)^i == Phi_54(p(x)) :" % fam, n*S == Phi54(pX))
+
+def check_seeds():
+    for (lvl, ens, fam), (x, expansion) in SEEDS.items():
+        x0, r, h, t, p = params(fam, x)
+        d = signed_digits(x0, expansion)
+        ell, wt = len(d) - 1, sum(1 for c in d if c != 0)
+        M = sum(mi_exponent(fam, i, x0) * p^i for i in range(18))
+        ok = (p + 1 - t == h*r) and ((p^18 - p^9 + 1) % r == 0) \
+             and (FAM[fam]['rel'](x0, p) % r == 0)
+        okfe = (M*r == p^18 - p^9 + 1) and ((p^27 - 1)*(p^9 + 1)*M == (p^54 - 1)//r)
+        print("%s %s SG54%s x=%d | (l,w)=(%d,%d) | r:%d bits p:%d bits p^54:%d bits (exact) | p prime:%s r prime:%s | relations:%s | final-exp exponent:%s"
+              % (lvl, ens, fam, x, ell, wt, r.nbits(), p.nbits(), ZZ(p^54).nbits(),
+                 is_pseudoprime(p), is_pseudoprime(r), ok, okfe))
+
+# ---------------- test of one (family, seed) ----------------
+def run(fam, x_seed, expansion):
+    t0 = time.time()
+    set_random_seed(2026)
+    x0, r, h, t, p = params(fam, x_seed)
+    digits = signed_digits(x0, expansion)
+
+    assert r.is_prime() and p.is_prime()
+    assert (p^18 - p^9 + 1) % r == 0
+    assert p + 1 - t == h*r
+    assert FAM[fam]['rel'](x0, p) % r == 0, "lambda relation fails"
+    print("\n=== SG54%s, x = %d | r: %d bits | p: %d bits | p^54: %d bits ==="
+          % (fam, x0, r.nbits(), p.nbits(), ZZ(p^54).nbits()))
+
+    # ---------- curve E / F_p ----------
+    Fp = GF(p)
+    b = 0
+    while True:
+        b += 1
+        E = EllipticCurve(Fp, [0, b])
+        if (h*r)*E.random_point() == E(0) and (h*r)*E.random_point() == E(0):
+            break
+    print("E : y^2 = x^3 +", b)
+
+    def random_G1():
+        P = E(0)
+        while P == E(0):
+            P = h*E.random_point()
+        return P
+
+    # ---------- sextic twist ----------
+    F9 = GF(p^9, 'u')
+    X = PolynomialRing(F9, 'X').gen()
+
+    # pi = (t + y sqrt(-3))/2 ; pi^9 = (T9 + Y9 sqrt(-3))/2
+    y2 = (4*p - t^2) // 3
+    y = y2.isqrt()
+    assert y*y == y2
+    def cmul(a, c):
+        return [(a[0]*c[0] - 3*a[1]*c[1]) // 2, (a[0]*c[1] + a[1]*c[0]) // 2]
+    pw = [t, y]
+    for _ in range(8):
+        pw = cmul(pw, [t, y])
+    T9, Y9 = pw
+    cands = {T9, -T9, (T9 + 3*Y9)//2, -((T9 + 3*Y9)//2),
+             (T9 - 3*Y9)//2, -((T9 - 3*Y9)//2)}
+
+    found = False
+    while not found:
+        xi = F9.random_element()
+        while xi == 0 or xi^((p^9 - 1)//2) == 1 or xi^((p^9 - 1)//3) == 1:
+            xi = F9.random_element()
+        Et = EllipticCurve(F9, [0, F9(b)/xi])
+        Rt = Et.random_point()
+        for N in cands:
+            Nt = p^9 + 1 - N
+            if Nt % r == 0 and Nt*Rt == Et(0):
+                found = True
+                break
+
+    K = F9.extension(X^6 - xi, 'w')          
+    w = K.gen()
+    cof = Nt // r
+
+    def random_G2():
+        Q = Et(0)
+        while Q == Et(0):
+            Q = cof*Et.random_point()
+        return Q
+
+    Q = random_G2()
+    assert r*Q == Et(0)
+    print("Twist found, G2 built.")
+
+    # ---------- line h_{A,B}(P) ----------
+    # After untwist: l = yP - lam*w*xP + (lam*x1 - y1)*w^3  (sparse)
+    def line_eval(A, B, xP, yP):
+        x1, y1 = A[0], A[1]
+        if A == B:
+            lam = 3*x1^2 / (2*y1)
+        else:
+            lam = (B[1] - y1) / (B[0] - x1)
+        return K(yP) - K(lam)*w*K(xP) + K(lam*x1 - y1)*w^3
+
+    # ---------- Miller loop on the signed expansion ----------
+    def miller_loop(Q, P):
+        xP, yP = P[0], P[1]
+        T = Q
+        f = K(1)
+        for i in range(len(digits) - 2, -1, -1):
+            f = f^2 * line_eval(T, T, xP, yP)
+            T = 2*T
+            if digits[i] == 1:
+                f = f * line_eval(T, Q, xP, yP)
+                T = T + Q
+            elif digits[i] == -1:
+                f = f * line_eval(T, -Q, xP, yP)
+                T = T - Q
+        # now f = f_{x,Q}(P) and T = [x]Q
+        assert T == x0*Q
+        h1 = line_eval(T, T, xP, yP)
+        T2 = 2*T                             # [2x]Q
+        h2 = line_eval(T, T2, xP, yP)
+
+        # G2 = ker(pi - [p]) so pi_i(Q) = [p^i mod r]Q
+        Q1  = ZZ(p % r)*Q
+        Q10 = ZZ(p^10 % r)*Q
+        Q19 = ZZ(p^19 % r)*Q
+        if fam == 'a':
+            A, B = Q10, Q1                  
+        else:
+            A, B = Q19, -Q1                  
+        assert 3*T + A + B == Et(0)         
+        h3 = line_eval(A, B, xP, yP)
+        return f^3 * h1 * h2 * h3
+
+    # ---------- final exponentiation: the paper's algorithm ----------
+    def conj(z):
+        return 1/z       # conjugate over F_{p^27} = inverse in G_Phi
+
+    def final_exp(F):
+        # easy part
+        v = F^(p^27) / F                      
+        g = v^(p^9) * v                       
+        assert g^(p^27) * g == 1, "g is not in G_Phi"
+        # A_j = g^{3^ceil(j/2) x^j}
+        A = [g]
+        for j in range(1, 20):
+            tt = A[j-1]^x0
+            A.append(tt^2 * tt if j % 2 == 1 else tt)
+        # small powers A_j^2, A_j^3, A_j^4, A_j^5 (computed when needed)
+        cache = {}
+        def power(j, k):
+            if (j, k) not in cache:
+                if k == 1:
+                    cache[(j, k)] = A[j]
+                elif k == 2:
+                    cache[(j, k)] = A[j]^2
+                elif k == 3:
+                    cache[(j, k)] = power(j, 2) * A[j]
+                elif k == 4:
+                    cache[(j, k)] = power(j, 2)^2
+                else:
+                    cache[(j, k)] = power(j, 4) * A[j]
+            return cache[(j, k)]
+        # V_i = prod_j A_j^{d_{i,j}}
+        V = {}
+        for i in range(18):
+            Vi = None
+            for j, d in sorted(MI[fam][i].items(), reverse=True):
+                z = power(j, abs(d))
+                z = conj(z) if d < 0 else z
+                Vi = z if Vi is None else Vi * z
+            V[i] = Vi
+        # Q = pi_17(V_17) * prod_{i=16}^{0} pi_i(V_i)
+        Qr = V[17]^(p^17)
+        for i in range(16, -1, -1):
+            Qr = Qr * (V[i]^(p^i) if i > 0 else V[i])
+        return Qr
+
+    def optimal_ate(Q, P):
+        return final_exp(miller_loop(Q, P))
+
+    # ---------- Q - F^((p^54-1)/r) == 0 ----------
+    P = random_G1()
+    assert r*P == E(0)
+    F = miller_loop(Q, P)
+    Qr = final_exp(F)
+    print("Q - F^((p^54-1)/r) == 0 :", (Qr - F^((p^54 - 1)//r)) == 0)
+
+    # ---------- bilinearity tests ----------
+    e = Qr
+    a_, b_ = 7, 11
+    res = {}
+    res['e != 1']             = (e != 1)
+    res['e^r == 1']           = (e^r == 1)
+    res['e(aQ,P) == e^a']     = (optimal_ate(a_*Q, P) == e^a_)
+    res['e(Q,bP) == e^b']     = (optimal_ate(Q, b_*P) == e^b_)
+    res['e(aQ,bP) == e^(ab)'] = (optimal_ate(a_*Q, b_*P) == e^(a_*b_))
+    Q2, P2 = random_G2(), random_G1()
+    res['linear in Q']        = (optimal_ate(Q + Q2, P) == e * optimal_ate(Q2, P))
+    res['linear in P']        = (optimal_ate(Q, P + P2) == e * optimal_ate(Q, P2))
+    for k, v in res.items():
+        print("  %-20s : %s" % (k, v))
+    print("  time: %.0f s" % (time.time() - t0))
+    return all(res.values())
+
+# ---------------- run ----------------
+check_mi_symbolic()                            
+check_seeds()                                  
+
+TO_RUN = [('192', 'new', 'a'), ('192', 'old', 'b'), ('192', 'old', 'a')]
+# heavy 256-bit tests (F_{p^54} with elements of ~31 000 bits), one at a time:
+# TO_RUN += [('256', 'old', 'a'), ('256', 'new', 'a'), ('256', 'old', 'b'), ('256', 'new', 'b')]
+
+summary = {}
+for key in TO_RUN:
+    x, expansion = SEEDS[key]
+    summary[key] = run(key[2], x, expansion)
+print("\nSummary:", summary)
