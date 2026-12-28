@@ -4,8 +4,8 @@ This repository contains the **SageMath** verification scripts accompanying our 
 
 ## Repository Contents
 
-* **`optimal pairing SG54a et SG54b.txt`**: SageMath scripts for computing optimal pairing formulas, lattice reduction (LLL) to find short vectors, Frobenius endomorphisms, Miller loop construction, and final exponentiation for curves **SG54a** and **SG54b**.
-* **`Optimal pairings SG54c.txt`**: SageMath scripts for computing optimal pairing formulas, short vector search, Frobenius endomorphisms, Miller loop optimization, and final exponentiation for curve **SG54c**.
+* **`optimal pairing SG54a et SG54b.txt`**: SageMath scripts for computing optimal pairing formulas,  Miller loop construction, and final exponentiation for curves **SG54a** and **SG54b**.
+* **`Optimal pairings SG54c.txt`**: SageMath scripts for computing optimal pairing formulas,  Miller loop optimization, and final exponentiation for curve **SG54c**.
 
 ## Requirements & Usage
 
