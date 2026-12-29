@@ -1,0 +1,54 @@
+	def n_poly(x):
+	return 3^9 * x^18 + 3^5 * x^9 + 1
+	
+	def q_a(x):
+	return (3*x^2 + 3*x + 1) * n_poly(x) + 243 * x^10
+	
+	def q_b(x):
+	return (3*x^2 - 3*x + 1) * n_poly(x) + 243 * x^10 + 3*x
+	
+	def q_c(x):
+	return (3*x^2 + 1) * n_poly(x) - 486 * x^10 - 3*x
+	
+	qf = {
+		"a": q_a,
+		"b": q_b,
+		"c": q_c,
+	}
+	
+	seeds = {  # (level, family): seed
+		("192 old", "a"): 1507590,   ("192 old", "b"): 1310785,   ("192 old", "c"): 1306121,
+		("256 old", "a"): 205537346, ("256 old", "b"): 197124094, ("256 old", "c"): 176161409,
+		("192 new", "a"): 2105152,   ("192 new", "b"): 1310785,   ("192 new", "c"): 1572860,
+		("256 new", "a"): 264241220, ("256 new", "b"): 268632192, ("256 new", "c"): 260046854,
+	}
+	
+	relations_mod_r = {
+		"a": lambda x, p, r: (3*x + p + power_mod(p, 10, r)) % r == 0,
+		"b": lambda x, p, r: (3*x - p + power_mod(p, 19, r)) % r == 0,
+		"c": lambda x, p, r: (3*x - power_mod(p, 10, r) - power_mod(p, 19, r)) % r == 0,
+	}
+	
+	print(f"{'Level':8s} {'Fam':3s} {'r_bits':6s} {'p_bits':6s} {'r_prm':5s} {'p_prm':5s} {'cyc18':5s} {'rel_r':5s}")
+	print("-" * 56)
+	
+	all_ok = True
+	for (lvl, fam), x_val in seeds.items():
+	x = ZZ(x_val)
+	r = ZZ(n_poly(x))
+	p = ZZ(qf[fam](x))
+	
+	cyc18 = power_mod(p, 18, r) - power_mod(p, 9, r) + 1
+	cyc18_ok = (cyc18 % r) == 0
+	rel_ok = relations_mod_r[fam](x, p, r)
+	
+	all_ok = all_ok and cyc18_ok and rel_ok
+	
+	print(
+	f"{lvl:8s} {fam:3s} {r.nbits():6d} {p.nbits():6d} "
+	f"{str(r.is_prime()):5s} {str(p.is_prime()):5s} "
+	f"{str(cyc18_ok):5s} {str(rel_ok):5s}"
+	)
+	
+	print("-" * 56)
+	print("All checks passed:", all_ok)
